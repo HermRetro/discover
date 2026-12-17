@@ -132,4 +132,4 @@ def image(data, cover):
     rgb = b"".join(rgb_rows(data))
     count = len(set(struct.iter_unpack("3s", rgb)))
     require(not cover or 3 <= count <= 32, "Cover needs 3–32 colours.")
-    return hashlib.sha256(rgb).digest(), count
+    return hashlib.sha256(rgb).hexdigest(), count

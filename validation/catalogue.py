@@ -77,10 +77,12 @@ def read_games():
     return games
 
 
-def render(games):
+def render(games, checks=None):
     entries = [games[key] for key in sorted(games, key=int)]
     require(len({g["repository"].lower() for g in entries}) == len(entries), "Duplicate game repository.")
     body = {"format": 1, "games": entries}
+    if checks:
+        body["checksV1"] = checks
     data = (json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
     require(len(data) <= MAX_CATALOGUE, "Catalogue exceeds the delivery limit.")
     return data
@@ -99,8 +101,17 @@ def check_pr(pr):
     games = read_games()
     old = games.get(game["id"])
     games[game["id"]] = game
-    render(games)
-    return verify(game, old, author)
+    # Never accept validation results from a fork. An unpublished predecessor
+    # or a legacy catalogue without evidence requires a fresh check.
+    try:
+        snapshot = json.loads(git("show", "refs/remotes/origin/published:catalogue.json"))
+    except subprocess.CalledProcessError:
+        snapshot = {}
+    saved = snapshot.get("checksV1", {})
+    checks = saved.get(game["id"], {}) if old and old in snapshot.get("games", []) else {}
+    warnings = verify(game, old, author, checks=checks)
+    render(games, {**saved, game["id"]: checks})
+    return warnings
 
 
 def merged_creator(game):
@@ -139,26 +150,29 @@ def merged_creator(game):
 
 def publish():
     games = read_games()
-    output = render(games)
     require(
         not CATALOGUE.is_symlink() and CATALOGUE.is_file() and CATALOGUE.stat().st_size <= MAX_CATALOGUE,
         "Expected a regular catalogue within the delivery limit.",
     )
     previous = CATALOGUE.read_bytes()
-    if output == previous:
-        print("Catalogue already current.")
-        return []
     snapshot = json.loads(previous)
     old = {game["id"]: game for game in snapshot["games"]}
     require(
         type(snapshot["format"]) is int and snapshot["format"] == 1 and len(old) == len(snapshot["games"]),
         "Invalid previous catalogue.",
     )
+    checks = {key: value for key, value in snapshot.get("checksV1", {}).items() if key in games}
     warnings = []
     for key, game in games.items():
         if old.get(key) != game:
-            warnings.extend(verify(game, old.get(key), merged_creator(game)))
-    CATALOGUE.write_bytes(output)
+            warnings.extend(
+                verify(game, old.get(key), merged_creator(game), checks=checks.setdefault(key, {}))
+            )
+    output = render(games, checks)
+    if output != previous:
+        CATALOGUE.write_bytes(output)
+    else:
+        print("Catalogue already current.")
     return warnings
 
 

@@ -7,10 +7,10 @@ from threading import Barrier
 from unittest.mock import MagicMock, patch
 
 from validation import github
-from validation.listing import Block, listing, parse, progression
+from validation.listing import Block, Unavailable, listing, parse, progression
 from validation.verify import verify
 
-from .fixtures import AUTHOR, Game, encoded, png, rom
+from .fixtures import AUTHOR, Game, chunk, encoded, png, rom
 
 
 class Listings(unittest.TestCase):
@@ -67,34 +67,99 @@ class Verification(unittest.TestCase):
         self.read = self.enterContext(patch("validation.github.download", side_effect=self.g.fetch))
         self.smoke = self.enterContext(patch("validation.verify.smoke", return_value=[]))
 
+    def accepted(self):
+        checks = {}
+        verify(self.game, None, AUTHOR, checks=checks)
+        self.read.reset_mock()
+        self.smoke.reset_mock()
+        return checks
+
+    def test_warning_evidence_follows_only_unchanged_files(self):
+        self.smoke.return_value = ["Limited motion"]
+        self.g.files["discover/01.png"] = png(1)
+        self.game["screenshots"][0]["sha256"] = hashlib.sha256(png(1)).hexdigest()
+        self.g.pin()
+        checks = self.accepted()
+        result = verify(dict(self.game, title="Renamed"), self.game, AUTHOR, checks=checks)
+        self.assertIn("Single-colour", result[0])
+        self.assertEqual(result[-1], "Limited motion")
+        old = copy.deepcopy(self.game)
+        self.g.files["discover/01.png"] = png(7)
+        self.game["screenshots"][0]["sha256"] = hashlib.sha256(png(7)).hexdigest()
+        self.g.pin("b" * 40)
+        self.assertEqual(verify(self.game, old, AUTHOR, checks=checks), ["Limited motion"])
+        self.smoke.assert_not_called()
+
+    def test_reencoded_duplicate_matches_an_unchanged_screenshot(self):
+        checks = self.accepted()
+        old = copy.deepcopy(self.game)
+        path = "discover/02.png"
+        data = png(7, extra=chunk(b"sRGB", b"\0"))
+        self.g.files[path] = data
+        self.game["screenshots"].append({"path": path, "sha256": hashlib.sha256(data).hexdigest()})
+        self.g.pin("b" * 40)
+        self.assertIn("Repeated", verify(self.game, old, AUTHOR, checks=checks)[0])
+        self.smoke.assert_not_called()
+
+    def test_failed_check_preserves_previous_results(self):
+        checks = self.accepted()
+        saved = copy.deepcopy(checks)
+        old = copy.deepcopy(self.game)
+        data = self.g.files["discover/01.png"] = b"invalid"
+        self.game["screenshots"][0]["sha256"] = hashlib.sha256(data).hexdigest()
+        self.g.pin("b" * 40)
+        with self.assertRaises(Block):
+            verify(self.game, old, AUTHOR, checks=checks)
+        self.assertEqual(checks, saved)
+
+    def test_missing_evidence_requires_fresh_validation(self):
+        verify(self.game, self.game, AUTHOR, checks={})
+        self.smoke.assert_called_once()
+
+    def test_card_overlaps_assets(self):
+        waiting = Barrier(2, timeout=3)
+
+        def fetch(url, limit):
+            if url.endswith(("/game.json", "/build/game.gbc")):
+                waiting.wait()
+            return self.g.fetch(url, limit)
+
+        self.read.side_effect = fetch
+        verify(self.game, None, AUTHOR)
+
     def test_metadata_edit(self):
-        self.assertEqual(verify(dict(self.game, description="Another"), self.game, AUTHOR), [])
+        self.assertEqual(
+            verify(dict(self.game, description="Another"), self.game, AUTHOR, checks=self.accepted()), []
+        )
         self.smoke.assert_not_called()
         self.assertEqual(len(self.read.call_args_list), 4)
 
     def test_new_pin_only_decodes_changed_assets(self):
+        checks = self.accepted()
         old = copy.deepcopy(self.game)
         data = self.g.files["discover/01.png"] = png(1)
         self.game["screenshots"][0]["sha256"] = hashlib.sha256(data).hexdigest()
         self.g.pin("b" * 40)
-        self.assertIn("Single-colour", verify(self.game, old, AUTHOR)[0])
+        self.assertIn("Single-colour", verify(self.game, old, AUTHOR, checks=checks)[0])
         self.smoke.assert_not_called()
         self.assertFalse(any(c.args[0].endswith(("game.gbc", "cover.png")) for c in self.read.call_args_list))
 
     def test_cannot_reuse_hash_after_blob_change(self):
+        checks = self.accepted()
         old = self.game.copy()
         self.g.files["build/game.gbc"] += b"junk"
         self.g.pin("b" * 40)
         with self.assertRaisesRegex(Block, "SHA-256"):
-            verify(self.game, old, AUTHOR)
+            verify(self.game, old, AUTHOR, checks=checks)
 
     def test_new_version_rechecks_rom(self):
+        checks = self.accepted()
         old = copy.deepcopy(self.game)
         binary = self.g.files["build/game.gbc"] = rom(kind=25, banks=2)
         self.game["version"] = self.g.card["gameVersion"] = "1.1.0"
         self.game["rom"]["sha256"] = self.g.card["romSha256"] = hashlib.sha256(binary).hexdigest()
         self.g.pin("b" * 40)
-        self.assertEqual(verify(self.game, old, AUTHOR), [])
+        self.assertEqual(verify(self.game, old, AUTHOR, checks=checks), [])
         self.smoke.assert_called_once_with(binary)
 
     def test_duplicate_screens_warn(self):
@@ -140,6 +205,7 @@ class Verification(unittest.TestCase):
         self.smoke.assert_not_called()
 
     def test_different_pins_overlap_without_reading_source(self):
+        checks = self.accepted()
         old = self.game.copy()
         self.g.files["tools/postinstall.js"] = b"throw Error('never read me')"
         self.g.pin("b" * 40)
@@ -151,7 +217,7 @@ class Verification(unittest.TestCase):
             return self.g.fetch(url, limit)
 
         self.read.side_effect = fetch
-        self.assertEqual(verify(self.game, old, AUTHOR), [])
+        self.assertEqual(verify(self.game, old, AUTHOR, checks=checks), [])
         raw = [call.args[0] for call in self.read.call_args_list if "raw.githubusercontent" in call.args[0]]
         self.assertEqual(len(raw), 2)
         self.assertTrue(all(url.endswith("/game.json") for url in raw))
@@ -250,7 +316,7 @@ class Download(unittest.TestCase):
                 self.assertEqual(github.download(url, 2), b"ok")
             for code, headers in ((403, {}), (429, {}), (503, {"Retry-After": "5"}), (404, {})):
                 connection.side_effect = [urllib.error.HTTPError(url, code, "", headers, None)]
-                with self.assertRaises(Block):
+                with self.assertRaises(Unavailable if code != 404 else Block):
                     github.download(url, 2)
             connection.side_effect = [TimeoutError(), TimeoutError(), success]
             with self.assertRaises(Block):
