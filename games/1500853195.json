@@ -1,0 +1,32 @@
+{
+  "changelog": "",
+  "commit": "6dfc7e8ae1536897dc91c5cd834bd18c91d8464c",
+  "cover": {
+    "path": "cover.png",
+    "sha256": "5a7f971b91acb9ab48d396ebf7d5ab685e13ef6247ba22dbd66a12541db8cb4e"
+  },
+  "description": "First-time contributor test using the MIT-licensed Apex Sprint GP by ThePickle31. Please do not publish this test listing.",
+  "genre": "Racing",
+  "id": "1500853195",
+  "repository": "dillonlille/discover-qa-apex",
+  "rom": {
+    "path": "build/game.gbc",
+    "sha256": "f652a226e2f81a58265f883e3bafe521e0a7a1762d97fb77d41175666ff9f642"
+  },
+  "screenshots": [
+    {
+      "path": "discover/01.png",
+      "sha256": "b0668488602b3a161d7cee4f082f261a3cb9976ccea147fc2dbd908fe3972b1f"
+    },
+    {
+      "path": "discover/02.png",
+      "sha256": "5fb7a7f04127f0c24f94ad8d85cbad8f9fea7d49de2f2b6d576291188a715d8f"
+    },
+    {
+      "path": "discover/03.png",
+      "sha256": "06026ad85a13396e5be833149cd9539f9375b7135cd248b077de0f07ed0124f5"
+    }
+  ],
+  "title": "Apex Sprint GP (QA only, do not merge)",
+  "version": "0.0.1"
+}
