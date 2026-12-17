@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .listing import Block
+from .listing import Block, Unavailable
 
 HERE = Path(__file__).resolve().parent
 
@@ -41,6 +41,8 @@ def trial(rom):
             stderr=subprocess.DEVNULL,
             timeout=8,
         )
+    except OSError as error:
+        raise Unavailable("Cannot start the emulator.") from error
     except subprocess.TimeoutExpired:
         return b"timeout"
     return result.stdout if result.returncode == 0 else b"failed"
@@ -48,12 +50,15 @@ def trial(rom):
 
 def smoke(rom):
     warnings = []
+    valid = (b"pass", b"static", b"limited", b"no-video")
     outcome = trial(rom)
-    if outcome not in (b"pass", b"static", b"no-video"):
-        outcome = trial(rom)
-        if outcome not in (b"pass", b"static", b"no-video"):
-            raise Block("Two emulator runs failed or exceeded the time limit. Check the ROM and runner.")
+    if outcome not in valid:
+        first, outcome = outcome, trial(rom)
+        if first == outcome == b"invalid":
+            raise Block("Two emulator runs encountered an invalid instruction. Check the build.")
+        if outcome not in valid:
+            raise Unavailable("The emulator did not complete.")
         warnings.append("Emulator needed a retry. Review startup manually.")
     if outcome != b"pass":
-        warnings.append("No changing picture observed. Review startup manually.")
+        warnings.append("Limited screen changes. Review startup manually.")
     return warnings

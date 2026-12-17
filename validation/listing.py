@@ -18,6 +18,13 @@ class Block(ValueError):
     pass
 
 
+class Unavailable(Block):
+    """Keep the PR open without authorizing publication or asking for a rebuild."""
+
+    def __init__(self, reason):
+        super().__init__(f"Verification unavailable. {reason} Retry checks later.")
+
+
 def require(condition, message):
     if not condition:
         raise Block(message)

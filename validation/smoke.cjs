@@ -26,10 +26,10 @@ async function boot() {
   if (!pad) throw Error()
   core._emulator_set_default_joypad_callback(gb, pad)
   const video = core._get_frame_buffer_ptr(gb)
-  const keys = ['start', 'A', 'right', 'up', 'B', 'left', 'down', 'select']
+  const keys = ['start', 'A', 'right', 'up', 'start', 'A', 'left', 'B']
   let target = core._emulator_get_ticks_f64(gb)
   if (!video || core._get_frame_buffer_size() !== 160 * 144 * 4) throw Error()
-  let initial, changed = false, next = 59
+  let previous, changes = 0, next = 59
   for (let step = 0; step < 600; step++) {
     if (step % 30 === 0) {
       const active = step >= 120 && step % 60 === 0 ? keys[(step - 120) / 60] : null
@@ -38,21 +38,25 @@ async function boot() {
     target += 70224
     for (let count = 0; ; count++) {
       const event = core._emulator_run_until_f64(gb, target)
+      if (event & 16) {
+        process.stdout.write('invalid')
+        return
+      }
       if (count >= 32 || !(event & 7) || event & ~7) throw Error()
-      if (event & 1 && step >= next && !changed) {
+      if (event & 1 && step >= next && changes < 2) {
         next = step + 90
         const pixels = new Uint32Array(core.HEAPU8.buffer, video, 160 * 144)
         // Blinking solid colours are not evidence of a working picture.
         if (pixels.some(pixel => pixel !== pixels[0])) {
           const view = Buffer.from(pixels.buffer, video, pixels.byteLength)
-          if (!initial) initial = Buffer.from(view)
-          else changed = !view.equals(initial)
+          if (previous && !view.equals(previous)) changes++
+          previous = Buffer.from(view)
         }
       }
       if (event & 4) break
     }
     if (!(core._emulator_get_ticks_f64(gb) >= target)) throw Error()
   }
-  process.stdout.write(!initial ? 'no-video' : changed ? 'pass' : 'static')
+  process.stdout.write(!previous ? 'no-video' : changes >= 2 ? 'pass' : changes ? 'limited' : 'static')
 }
 boot().catch(() => { process.exitCode = 1 })

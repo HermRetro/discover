@@ -7,7 +7,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 
-from .listing import MAX_JSON, Block, parse, require, scan
+from .listing import MAX_JSON, Block, Unavailable, parse, require, scan
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -26,12 +26,14 @@ def download(url, limit):
         except urllib.error.HTTPError as error:
             error.close()
             if attempt or error.code not in (502, 503, 504) or (error.headers or {}).get("Retry-After"):
+                if error.code in (403, 408, 429) or 500 <= error.code < 600:
+                    raise Unavailable(f"GitHub returned HTTP {error.code}.") from error
                 raise Block(
                     f"Public GitHub read failed (HTTP {error.code}). Check availability or retry."
                 ) from error
         except (OSError, http.client.HTTPException) as error:
             if attempt:
-                raise Block("GitHub unreachable. Retry the check.") from error
+                raise Unavailable("GitHub is unreachable.") from error
     require(0 < len(data) <= limit, "GitHub file missing or too large.")
     return data
 

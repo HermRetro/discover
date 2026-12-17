@@ -107,9 +107,27 @@ class PullRequest(unittest.TestCase):
         ):
             self.assertTrue(catalogue.publish())
             self.assertEqual(catalogue.publish(), [])
-        self.assertEqual(
-            json.loads(catalogue.CATALOGUE.read_bytes()), {"format": 1, "games": [self.game.entry]}
-        )
+        self.assertEqual(json.loads(catalogue.CATALOGUE.read_bytes())["games"], [self.game.entry])
+
+    def test_listing_edit_reuses_only_published_evidence(self):
+        game = self.game.entry
+        checks = {}
+        warnings = catalogue.verify(game, None, AUTHOR, checks=checks)
+        snapshot = catalogue.render({"123": game}, {"123": checks})
+        published = tree(None, {"catalogue.json": ("100644", snapshot)})
+        git("update-ref", "refs/remotes/origin/published", published)
+        git("update-ref", "refs/heads/main", self.head)
+        Path(PATH).write_bytes(self.good[1])
+        edited = tree(self.head, {PATH: ("100644", encoded(dict(game, title="Changed")))})
+        git("update-ref", "refs/pull/17/head", edited)
+        self.pr["base"]["sha"] = self.head
+        self.pr["head"]["sha"] = edited
+        with patch("validation.verify.smoke", return_value=["New result"]) as probe:
+            self.assertEqual(catalogue.check_pr(self.pr), warnings)
+            probe.assert_not_called()
+            git("update-ref", "-d", "refs/remotes/origin/published")
+            self.assertEqual(catalogue.check_pr(self.pr), ["New result"])
+            probe.assert_called_once()
 
     def test_update_checks_again_after_merge_and_can_retry(self):
         old = catalogue.render({"123": self.game.entry})
@@ -137,7 +155,9 @@ class PullRequest(unittest.TestCase):
                 catalogue.publish()
             self.assertEqual(catalogue.CATALOGUE.read_bytes(), old)
             self.assertTrue(catalogue.publish())
-        self.assertEqual(catalogue.CATALOGUE.read_bytes(), catalogue.render({"123": self.game.entry}))
+        snapshot = json.loads(catalogue.CATALOGUE.read_bytes())
+        self.assertEqual(snapshot["games"], [self.game.entry])
+        self.assertIn("Review startup", snapshot["checksV1"]["123"]["build/game.gbc"][0])
 
     def test_squash_provenance_and_deleted_fork(self):
         deleted = self.pr | {"head": dict(self.pr["head"], repo=None)}

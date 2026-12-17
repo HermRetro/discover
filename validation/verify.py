@@ -32,70 +32,73 @@ def card(revision, game):
     return data["id"]
 
 
-def revisions(game, old):
-    def load(entry):
-        # Repository IDs survive renames. Use today's verified name for both pins.
-        revision = Revision(game["repository"], entry["commit"])
-        return revision, card(revision, entry)
-
-    if not old or game["commit"] == old["commit"]:
-        require(not old or game["version"] == old["version"], "A version change needs a new commit.")
-        current, _ = load(game)
-        return current, current
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        (current, identity), (prior, earlier) = pool.map(load, (game, old))
-    require(earlier == identity, "The HermRetro game ID changed.")
-    return current, prior
-
-
 def assets(game):
     return [game["rom"], game["cover"], *game["screenshots"]]
 
 
-def verify(game, old, author):
+def read_assets(game, old, checks):
+    """Read the cards alongside changed assets, only after checking repository ownership."""
+    same = not old or game["commit"] == old["commit"]
+    require(not old or not same or game["version"] == old["version"], "A version change needs a new commit.")
+    previous = {item["path"]: item for item in assets(old)} if old else {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        # Repository IDs survive renames. Use today's verified name for both pins.
+        prior = None if same else pool.submit(Revision, game["repository"], old["commit"])
+        current = Revision(game["repository"], game["commit"])
+        identity = pool.submit(card, current, game)
+        earlier = prior.result() if prior else current
+        prior_id = pool.submit(card, earlier, old) if prior else None
+        pending = {}
+        for item in assets(game):
+            path = item["path"]
+            limit = MAX_ROM if item == game["rom"] else MAX_IMAGE
+            blob = current.blob(path, limit)
+            if previous.get(path) == item and path in checks and earlier.blob(path, limit) == blob:
+                require(current.files[path]["size"] == earlier.files[path]["size"], "Git blob size mismatch.")
+                continue
+            pending[path] = pool.submit(current.read, path, limit)
+        current_id = identity.result()
+        if prior_id:
+            require(current_id == prior_id.result(), "The HermRetro game ID changed.")
+        checked = {}
+        for item in assets(game):
+            path = item["path"]
+            if path in pending:
+                data = pending[path].result()
+                require(hashlib.sha256(data).hexdigest() == item["sha256"], f"SHA-256 mismatch for {path}.")
+                checked[path] = data
+        return checked
+
+
+def verify(game, old, author, *, checks=None):
+    """Update trusted per-path results only after the entire release passes."""
     progression(game, old)
     verify_owner(game, author)
-    current, prior = revisions(game, old)
-    previous = {item["path"]: item for item in assets(old)} if old else {}
-    pending = {}
-    for item in assets(game):
-        path = item["path"]
-        limit = MAX_ROM if item == game["rom"] else MAX_IMAGE
-        blob = current.blob(path, limit)
-        if previous.get(path) == item and prior.blob(path, limit) == blob:
-            require(current.files[path]["size"] == prior.files[path]["size"], "Git blob size mismatch.")
-            continue
-        pending[path] = (limit, item["sha256"])
-
-    def check(path):
-        limit, digest = pending[path]
-        data = current.read(path, limit)
-        require(hashlib.sha256(data).hexdigest() == digest, f"SHA-256 mismatch for {path}.")
-        return data
-
-    if len(pending) > 1:
-        with ThreadPoolExecutor(max_workers=len(pending)) as pool:
-            checked = dict(zip(pending, pool.map(check, pending), strict=True))
-    else:
-        checked = {path: check(path) for path in pending}
-    rom, cover, *shots = (checked.get(item["path"]) for item in assets(game))
-    warnings = []
-    if cover:
-        image(cover, True)
+    checked = read_assets(game, old, checks or {})
+    results = {}
+    if "cover.png" in checked:
+        image(checked["cover.png"], True)
+    results["cover.png"] = True
     pixels = set()
-    for shot in shots:
-        if shot:
-            rgb, colours = image(shot, False)
-            if colours == 1:
-                warnings.append("Single-colour screenshot. Check the selected frame.")
-            pixels.add(rgb)
-    if len(pixels) != sum(bool(x) for x in shots) or len({x["sha256"] for x in game["screenshots"]}) < len(
-        shots
-    ):
+    warnings = []
+    for shot in game["screenshots"]:
+        path = shot["path"]
+        rgb, colours = image(checked[path], False) if path in checked else checks[path]
+        results[path] = [rgb, colours]
+        if colours == 1:
+            warnings.append("Single-colour screenshot. Check the selected frame.")
+        pixels.add(rgb)
+    if len(pixels) < len(game["screenshots"]):
         warnings.append("Repeated screenshots. Review the selection.")
-    if rom:
-        warnings.extend(cartridge(rom, game["rom"]["path"]))
-        warnings.extend(smoke(rom))
-    elif old:
+    path = game["rom"]["path"]
+    if path in checked:
+        rom = checked[path]
+        results[path] = cartridge(rom, path) + smoke(rom)
+    else:
+        results[path] = checks[path]
         print("ROM matches the approved Git blob and SHA-256. Reusing its emulator check.")
+    warnings.extend(results[path])
+    if checks is not None:
+        checks.clear()
+        checks.update(results)
     return warnings

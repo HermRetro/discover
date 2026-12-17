@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from validation import smoke
-from validation.listing import Block
+from validation.listing import Block, Unavailable
 from validation.png import image
 from validation.rom import cartridge
 from validation.verify import verify
@@ -53,6 +53,21 @@ class Assets(unittest.TestCase):
         self.assertEqual(cartridge(data, "build/game.gbc"), [])
         with self.assertRaisesRegex(Block, "Two emulator runs"):
             smoke.smoke(data)
+
+    def test_one_change_then_idle_warns(self):
+        code = (
+            "f3af e040 3ee4 e047 3eaa ea0080 3e91 e040 16 05 01 00 00 0b 78 b1 20 fb 15 20 f5 3e1b e047 18fe"
+        )
+        data = rom(colour=0, program=bytes.fromhex(code))
+        self.assertEqual(smoke.trial(data), b"limited")
+        self.assertIn("Review startup", smoke.smoke(data)[0])
+
+    def test_runner_failures_never_declare_a_bad_cartridge(self):
+        for pair in ([b"failed", b"failed"], [b"invalid", b"timeout"], [b"timeout", b"invalid"]):
+            with patch.object(smoke, "trial", side_effect=pair), self.assertRaises(Unavailable):
+                smoke.smoke(rom())
+        with patch("validation.smoke.subprocess.run", side_effect=OSError), self.assertRaises(Unavailable):
+            smoke.smoke(rom())
 
     def test_emulator_boundary(self):
         data = rom()

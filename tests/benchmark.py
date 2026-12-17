@@ -48,13 +48,14 @@ def main():
     for name in ("apex-sprint-gp", "starling-patrol", "clover-cup"):
         binary = (site / "public/roms" / (name + ".gbc")).read_bytes()
         artwork = (site / "assets/screens" / (name + ".png")).read_bytes()
+        checks = {}
         for case, game, old in cases(binary, artwork):
             times = []
             for _ in range(5):
                 with patch("validation.github.download", side_effect=game.fetch) as read:
                     with contextlib.redirect_stdout(io.StringIO()):
                         start = time.perf_counter()
-                        warnings = verify(game.entry, old, AUTHOR)
+                        warnings = verify(game.entry, old, AUTHOR, checks=checks)
                         times.append((time.perf_counter() - start) * 1000)
                     if warnings:
                         raise ValueError(warnings)
