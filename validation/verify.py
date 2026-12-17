@@ -32,35 +32,53 @@ def card(revision, game):
     return data["id"]
 
 
+def revisions(game, old):
+    def load(entry):
+        # Repository IDs survive renames. Use today's verified name for both pins.
+        revision = Revision(game["repository"], entry["commit"])
+        return revision, card(revision, entry)
+
+    if not old or game["commit"] == old["commit"]:
+        require(not old or game["version"] == old["version"], "A version change needs a new commit.")
+        current, _ = load(game)
+        return current, current
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        (current, identity), (prior, earlier) = pool.map(load, (game, old))
+    require(earlier == identity, "The HermRetro game ID changed.")
+    return current, prior
+
+
+def assets(game):
+    return [game["rom"], game["cover"], *game["screenshots"]]
+
+
 def verify(game, old, author):
     progression(game, old)
     verify_owner(game, author)
-    current = Revision(game["repository"], game["commit"])
-    identity = card(current, game)
-    prior = None
-    if old:
-        prior = current
-        if game["commit"] != old["commit"]:
-            prior = Revision(game["repository"], old["commit"])
-            require(card(prior, old) == identity, "The HermRetro game ID changed.")
-        else:
-            require(game["version"] == old["version"], "A version change needs a new commit.")
-
-    previous = {item["path"]: item for item in [old["rom"], old["cover"], *old["screenshots"]]} if old else {}
-
-    def check(item):
+    current, prior = revisions(game, old)
+    previous = {item["path"]: item for item in assets(old)} if old else {}
+    pending = {}
+    for item in assets(game):
         path = item["path"]
         limit = MAX_ROM if item == game["rom"] else MAX_IMAGE
         blob = current.blob(path, limit)
         if previous.get(path) == item and prior.blob(path, limit) == blob:
-            return None
+            require(current.files[path]["size"] == prior.files[path]["size"], "Git blob size mismatch.")
+            continue
+        pending[path] = (limit, item["sha256"])
+
+    def check(path):
+        limit, digest = pending[path]
         data = current.read(path, limit)
-        require(hashlib.sha256(data).hexdigest() == item["sha256"], f"SHA-256 mismatch for {path}.")
+        require(hashlib.sha256(data).hexdigest() == digest, f"SHA-256 mismatch for {path}.")
         return data
 
-    assets = [game["rom"], game["cover"], *game["screenshots"]]
-    with ThreadPoolExecutor(max_workers=len(assets)) as pool:
-        rom, cover, *shots = pool.map(check, assets)
+    if len(pending) > 1:
+        with ThreadPoolExecutor(max_workers=len(pending)) as pool:
+            checked = dict(zip(pending, pool.map(check, pending), strict=True))
+    else:
+        checked = {path: check(path) for path in pending}
+    rom, cover, *shots = (checked.get(item["path"]) for item in assets(game))
     warnings = []
     if cover:
         image(cover, True)

@@ -8,19 +8,20 @@ from validation.rom import LOGO
 AUTHOR = {"login": "pixelbrook", "id": 42, "type": "User"}
 REPO = "pixelbrook/test"
 PIN = "a" * 40
+IDLE = bytes.fromhex("f3 af e0 40 3e 91 e0 40 18 fe")  # Reset LCD and idle.
 
 
 def encoded(obj):
     return json.dumps(obj, sort_keys=True, indent=2).encode() + b"\n"
 
 
-def rom(kind=0, ram=0, colour=192, banks=0):
+def rom(kind=0, ram=0, colour=192, banks=0, program=IDLE):
     data = bytearray(32768 << banks)
     data[0x100:0x104] = bytes.fromhex("00 c3 50 01")
     data[0x104:0x134] = LOGO
     data[0x143] = colour
     data[0x147:0x14A] = bytes([kind, banks, ram])
-    data[0x150:0x152] = bytes.fromhex("18 fe")  # idle loop
+    data[0x150 : 0x150 + len(program)] = program
     data[0x14D] = (-sum(data[0x134:0x14D]) - 25) & 255
     data[0x14E:0x150] = (sum(data) & 65535).to_bytes(2, "big")
     return bytes(data)

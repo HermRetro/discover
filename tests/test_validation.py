@@ -1,7 +1,10 @@
 import copy
 import hashlib
+import json
 import unittest
-from unittest.mock import patch
+import urllib.error
+from threading import Barrier
+from unittest.mock import MagicMock, patch
 
 from validation import github
 from validation.listing import Block, listing, parse, progression
@@ -37,6 +40,8 @@ class Listings(unittest.TestCase):
             {"rom": dict(game["rom"], extra="")},
             {"title": "ghp_" + "A" * 36},
             {"description": "/Users/person/secrets"},
+            {"description": "Hello\n/home/person/private"},
+            {"description": "C:\\Users\\name\\private"},
             {"title": "\udabc"},
             {"changelog": "\u202e"},
         ):
@@ -127,8 +132,78 @@ class Verification(unittest.TestCase):
             with self.assertRaises(Block):
                 verify(self.game, None, AUTHOR)
 
+    def test_cannot_spoof_personal_ownership(self):
+        for author in (dict(AUTHOR, type="Bot"), dict(AUTHOR, login="other"), dict(AUTHOR, id=42.0)):
+            with self.assertRaisesRegex(Block, "account"):
+                verify(self.game, None, author)
+        self.assertTrue(all("/repositories/" in call.args[0] for call in self.read.call_args_list))
+        self.smoke.assert_not_called()
+
+    def test_different_pins_overlap_without_reading_source(self):
+        old = self.game.copy()
+        self.g.files["tools/postinstall.js"] = b"throw Error('never read me')"
+        self.g.pin("b" * 40)
+        waiting = Barrier(2, timeout=3)
+
+        def fetch(url, limit):
+            if "/git/commits/" in url:
+                waiting.wait()
+            return self.g.fetch(url, limit)
+
+        self.read.side_effect = fetch
+        self.assertEqual(verify(self.game, old, AUTHOR), [])
+        raw = [call.args[0] for call in self.read.call_args_list if "raw.githubusercontent" in call.args[0]]
+        self.assertEqual(len(raw), 2)
+        self.assertTrue(all(url.endswith("/game.json") for url in raw))
+        self.smoke.assert_not_called()
+
+    def test_bad_pinned_revision_and_file(self):
+        for segment, field, value in (
+            ("commits/", "sha", "c" * 40),
+            ("trees/", "sha", "c" * 40),
+            ("trees/", "truncated", True),
+            ("trees/", "mode", "100755"),
+            ("trees/", "size", 0),
+            ("trees/", "size", (8 << 20) + 1),
+            ("trees/", "size", 32769),
+        ):
+            with self.subTest(segment=segment, field=field, value=value):
+                url = next(url for url in self.g.urls if segment in url)
+                response = json.loads(self.g.urls[url])
+                item = response["tree"][0] if field in ("mode", "size") else response
+                item[field] = value
+                with patch.dict(self.g.urls, {url: encoded(response)}), self.assertRaises(Block):
+                    verify(self.game, None, AUTHOR)
+        self.smoke.assert_not_called()
+
+    def test_tree_limits_and_parent_collisions(self):
+        item = {"type": "blob", "mode": "100644", "path": "x", "size": 1, "sha": "a" * 40}
+        directory = dict(item, type="tree", mode="040000")
+        for entries in (
+            [dict(item, path="x" * 256)],
+            [dict(item, path="é" * 128)],
+            [dict(item, path="x/" * 64 + "x")],
+            [dict(item, path=("x" * 205 + "/") * 5 + "x")],
+            [dict(item, path="a/.Git/config")],
+            [dict(item, path="C:/temp/private")],
+            [dict(item, path="a\u202eb")],
+            [dict(item, path="A/a"), dict(item, path="a/b")],
+            [dict(item, path="É/a"), dict(item, path="e\u0301/b")],
+            [item, dict(item, path="x/y")],
+            [dict(directory, mode="120000")],
+            [dict(item, size=True)],
+            [dict(item, sha="invalid")],
+            [directory] * 10001,
+            [dict(item, path=str(i)) for i in range(5001)],
+            [dict(item, path=str(i), size=20 << 20) for i in range(3)],
+        ):
+            with self.assertRaises(Block):
+                github.files({"truncated": False, "tree": entries})
+        entries = [directory, dict(item, path="x/" + "a" * 255, mode="100755")]
+        self.assertEqual(len(github.files({"truncated": False, "tree": entries})), 1)
+
     def test_tree(self):
-        normal = {"type": "blob", "mode": "100644", "path": "x", "size": 1}
+        normal = {"sha": "a" * 40, "type": "blob", "mode": "100644", "path": "x", "size": 1}
         for other in (
             {"path": "X"},
             {"path": "../a"},
@@ -143,7 +218,7 @@ class Verification(unittest.TestCase):
 
     def test_raw_blob_substitution(self):
         url = next(key for key in self.g.urls if key.endswith("cover.png"))
-        self.g.urls[url] = png(8)
+        self.g.urls[url] = self.g.urls[url][::-1]
         with self.assertRaisesRegex(Block, "pinned Git blob"):
             verify(self.game, None, AUTHOR)
 
@@ -161,6 +236,25 @@ class Download(unittest.TestCase):
             self.assertIsNone(request.get_header("Authorization"))
             handler = opener.call_args.args[0]
             self.assertIsNone(handler.redirect_request(None, None, 301, "", {}, "https://example.org/"))
+
+    def test_only_transient_reads_retry_once(self):
+        url = "https://api.github.com/test"
+        with patch("validation.github.urllib.request.build_opener") as opener:
+            connection = opener.return_value.open
+            success = MagicMock()
+            response = success.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b"ok"
+            for error in (TimeoutError(), urllib.error.HTTPError(url, 503, "", {}, None)):
+                connection.side_effect = [error, success]
+                self.assertEqual(github.download(url, 2), b"ok")
+            for code, headers in ((403, {}), (429, {}), (503, {"Retry-After": "5"}), (404, {})):
+                connection.side_effect = [urllib.error.HTTPError(url, code, "", headers, None)]
+                with self.assertRaises(Block):
+                    github.download(url, 2)
+            connection.side_effect = [TimeoutError(), TimeoutError(), success]
+            with self.assertRaises(Block):
+                github.download(url, 2)
 
     def test_redirect_status_fails(self):
         with patch("validation.github.urllib.request.build_opener") as opener:

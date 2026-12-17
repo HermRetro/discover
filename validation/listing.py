@@ -9,9 +9,9 @@ MAX_JSON = 64 * 1024
 SENSITIVE = re.compile(
     rb"gh[pours]_[a-zA-Z0-9._-]{36}|github_pat_[a-zA-Z0-9_]{60}|(?:AKIA|ASIA)[A-Z0-9]{16}"
     rb"|sk-(?:ant-|proj-)?[a-zA-Z0-9_-]{20}|xox[baprs]-[a-zA-Z0-9-]{10}|AIza[\w-]{35}"
-    rb"|-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----|(?<![\w.:/-])/(?:home|Users)/[^/\s]+/"
-    rb"|(?i:[a-z]:\\+users\\+[^\\\s]+\\)"
+    rb"|-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----"
 )
+HOME = re.compile(rb"(?:(?<![\w.:/-])|\\[nrt])/(?:home|Users)/[^/\s]+/|(?i:[a-z]:\\+users\\+[^\\\s]+\\)")
 
 
 class Block(ValueError):
@@ -24,7 +24,10 @@ def require(condition, message):
 
 
 def scan(data):
-    require(not SENSITIVE.search(data), "Remove possible credentials or personal paths before sharing.")
+    message = "Remove possible credentials or personal paths before sharing."
+    require(not SENSITIVE.search(data), message)
+    if b"/home/" in data or b"/Users/" in data or b":\\" in data:
+        require(not HOME.search(data), message)
 
 
 def _unique(pairs):

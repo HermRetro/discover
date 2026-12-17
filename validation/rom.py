@@ -35,6 +35,38 @@ def cartridge(data, path):
         ram in (0, 2, 3, 4, 5) and (ram == 0) == (kind in (0, 0x0F, 0x11, 0x19, 0x1C)),
         "Invalid save RAM configuration.",
     )
+    check_entry(data)
     if ram in (4, 5) and (kind < 0x19 or kind >= 0x1C):
         return ["Extended save RAM configuration. Verify saves on hardware."]
     return []
+
+
+def check_entry(data):
+    """Prove a dead entry only along unconditional, side-effect-free instructions.
+
+    Before any state setup, interrupts are disabled and bank zero is fixed.
+    Stop at the first instruction we cannot reason about, including HALT.
+    """
+    pc = 0x100
+    seen = set()
+    while 0 <= pc < 0x4000:
+        require(pc not in seen, "ROM loops at startup before initializing the game.")
+        seen.add(pc)
+        op = data[pc]
+        if pc == 0x150 and op in (0, 255):
+            require(
+                data[:0x100].strip(b"\0\xff") or data[pc:].strip(b"\0\xff"),
+                "Missing program after the cartridge header.",
+            )
+        if op in (0x00, 0xF3):  # NOP, DI
+            pc += 1
+        elif op == 0xC3 and pc + 2 < 0x4000:  # JP nn
+            pc = int.from_bytes(data[pc + 1 : pc + 3], "little")
+        elif op == 0x18 and pc + 1 < 0x4000:  # JR e
+            pc += 2 + int.from_bytes(data[pc + 1 : pc + 2], "little", signed=True)
+        else:
+            require(
+                op not in (0xD3, 0xDB, 0xDD, 0xE3, 0xE4, 0xEB, 0xEC, 0xED, 0xF4, 0xFC, 0xFD),
+                "Invalid instruction at cartridge startup.",
+            )
+            return

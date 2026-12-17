@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -9,7 +10,7 @@ from unittest.mock import patch
 from validation import catalogue
 from validation.listing import Block
 
-from .fixtures import AUTHOR, Game, blob, encoded
+from .fixtures import AUTHOR, Game, blob, encoded, rom
 
 PATH = "games/123.json"
 
@@ -109,6 +110,52 @@ class PullRequest(unittest.TestCase):
         self.assertEqual(
             json.loads(catalogue.CATALOGUE.read_bytes()), {"format": 1, "games": [self.game.entry]}
         )
+
+    def test_update_checks_again_after_merge_and_can_retry(self):
+        old = catalogue.render({"123": self.game.entry})
+        catalogue.CATALOGUE.write_bytes(old)
+        git("update-ref", "refs/heads/main", self.head)
+        Path(PATH).write_bytes(self.good[1])
+        binary = self.game.files["build/game.gbc"] = rom(kind=25, banks=1)
+        self.game.card["romSha256"] = self.game.entry["rom"]["sha256"] = hashlib.sha256(binary).hexdigest()
+        self.game.card["gameVersion"] = self.game.entry["version"] = "1.1.0"
+        self.game.pin("b" * 40)
+        listing = encoded(self.game.entry)
+        commit = tree(self.head, {PATH: ("100644", listing)})
+        self.pr["base"]["sha"] = self.head
+        self.pr["head"]["sha"] = commit
+        git("update-ref", "refs/pull/17/head", commit)
+        self.assertTrue(catalogue.check_pr(self.pr))
+        git("update-ref", "refs/heads/main", commit)
+        Path(PATH).write_bytes(listing)
+        merged = self.pr | {"merged": True, "merged_at": "now", "merge_commit_sha": commit}
+        files = [{"filename": PATH, "status": "modified", "sha": blob(listing)}]
+        responses = [encoded([merged]), encoded(merged), encoded(files)]
+        with patch("validation.catalogue.download", side_effect=responses * 2):
+            url = next(key for key in self.game.urls if key.endswith("b" * 40 + "/build/game.gbc"))
+            with patch.dict(self.game.urls, {url: binary[::-1]}), self.assertRaisesRegex(Block, "Git blob"):
+                catalogue.publish()
+            self.assertEqual(catalogue.CATALOGUE.read_bytes(), old)
+            self.assertTrue(catalogue.publish())
+        self.assertEqual(catalogue.CATALOGUE.read_bytes(), catalogue.render({"123": self.game.entry}))
+
+    def test_squash_provenance_and_deleted_fork(self):
+        deleted = self.pr | {"head": dict(self.pr["head"], repo=None)}
+        with self.assertRaises(Block):
+            catalogue.creator(deleted)
+        self.assertEqual(catalogue.creator(deleted, merged=True), AUTHOR)
+        for owner in (dict(AUTHOR, login="other"), dict(AUTHOR, type="Organization")):
+            with self.assertRaises(Block):
+                catalogue.creator(self.pr | {"head": {"repo": {"fork": True, "owner": owner}}}, merged=True)
+        with patch("validation.catalogue.download") as read:
+            git("update-ref", "refs/heads/main", self.head)
+            with self.assertRaisesRegex(Block, "merged commit"):
+                catalogue.merged_creator(dict(self.game.entry, title="Replaced"))
+            extra = tree(self.base, {PATH: self.good, "run.sh": self.good})
+            git("update-ref", "refs/heads/main", extra)
+            with self.assertRaisesRegex(Block, "Only one"):
+                catalogue.merged_creator(self.game.entry)
+            read.assert_not_called()
 
     def test_pending_merges_publish_together_or_neither(self):
         first = self.game.entry

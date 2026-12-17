@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .github import download
+from .github import download, personal, same_user
 from .listing import MAX_JSON, Block, listing, require
 from .verify import verify
 
@@ -46,16 +46,16 @@ def candidate(base, head):
     return listing(git("cat-file", "blob", name), match[1])
 
 
-def creator(pr):
+def creator(pr, *, merged=False):
     author = pr["user"]
     fork = pr["head"]["repo"]
     require(
         pr["base"]["ref"] == "main"
         and pr["base"]["repo"]["full_name"] == REPO
-        and fork
-        and fork["fork"] is True
-        and fork["owner"]["id"] == author["id"]
-        and author["type"] == "User",
+        and personal(author)
+        and (
+            (merged and fork is None) or (fork and fork["fork"] is True and same_user(fork["owner"], author))
+        ),
         "Submit to main from your own fork.",
     )
     return author
@@ -63,7 +63,9 @@ def creator(pr):
 
 def read_games():
     games = {}
-    for path in Path("games").iterdir():
+    directory = Path("games")
+    require(not directory.is_symlink() and directory.is_dir(), "Invalid games directory.")
+    for path in directory.iterdir():
         if path.name == ".gitkeep":
             continue
         match = GAME.fullmatch(path.as_posix())
@@ -79,7 +81,7 @@ def render(games):
     entries = [games[key] for key in sorted(games, key=int)]
     require(len({g["repository"].lower() for g in entries}) == len(entries), "Duplicate game repository.")
     body = {"format": 1, "games": entries}
-    data = (json.dumps(body, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+    data = (json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
     require(len(data) <= MAX_CATALOGUE, "Catalogue exceeds the delivery limit.")
     return data
 
@@ -104,18 +106,27 @@ def check_pr(pr):
 def merged_creator(game):
     # Each listing must come from a single-file squash merge into main.
     path = f"games/{game['id']}.json"
-    commit = git("log", "-1", "--format=%H", "--", path).decode().strip()
+    commit = git("log", "-1", "--first-parent", "--format=%H", "--", path).decode().strip()
     require(SHA.fullmatch(commit), "Missing listing history.")
+    parents = git("rev-list", "--parents", "-n", "1", commit).decode().split()
+    require(len(parents) == 2, "Expected a squash merge.")
+    require(candidate(parents[1], commit) == game, "Listing differs from the merged commit.")
     endpoint = f"https://api.github.com/repos/{REPO}/"
     pulls = json.loads(download(endpoint + f"commits/{commit}/pulls", 2 << 20))
     merged = [pr for pr in pulls if pr["merged_at"] and pr["merge_commit_sha"] == commit]
     require(len(merged) == 1, "Expected one merged submission for the listing.")
-    pr = json.loads(download(endpoint + f"pulls/{int(merged[0]['number'])}", 1 << 20))
+    number = merged[0]["number"]
+    require(type(number) is int and number > 0, "Invalid merged submission number.")
+    pr = json.loads(download(endpoint + f"pulls/{number}", 1 << 20))
     require(
-        pr["merged"] and pr["merge_commit_sha"] == commit and pr["changed_files"] == 1,
+        pr["number"] == number
+        and pr["merged"] is True
+        and pr["merge_commit_sha"] == commit
+        and pr["changed_files"] == 1,
         "Missing single-listing merge provenance.",
     )
-    changed = json.loads(download(endpoint + f"pulls/{pr['number']}/files?per_page=2", 1 << 20))
+    author = creator(pr, merged=True)
+    changed = json.loads(download(endpoint + f"pulls/{number}/files?per_page=2", 1 << 20))
     require(
         len(changed) == 1
         and changed[0]["filename"] == path
@@ -123,21 +134,26 @@ def merged_creator(game):
         and changed[0]["sha"] == git("rev-parse", "HEAD:" + path).decode().strip(),
         "Merged listing differs from the reviewed file.",
     )
-    # The fork can disappear after merge. GitHub retains the PR author and base.
-    require(
-        pr["base"]["ref"] == "main" and pr["base"]["repo"]["full_name"] == REPO, "Unexpected merge target."
-    )
-    return pr["user"]
+    return author
 
 
 def publish():
     games = read_games()
     output = render(games)
+    require(
+        not CATALOGUE.is_symlink() and CATALOGUE.is_file() and CATALOGUE.stat().st_size <= MAX_CATALOGUE,
+        "Expected a regular catalogue within the delivery limit.",
+    )
     previous = CATALOGUE.read_bytes()
     if output == previous:
         print("Catalogue already current.")
         return []
-    old = {game["id"]: game for game in json.loads(previous)["games"]}
+    snapshot = json.loads(previous)
+    old = {game["id"]: game for game in snapshot["games"]}
+    require(
+        type(snapshot["format"]) is int and snapshot["format"] == 1 and len(old) == len(snapshot["games"]),
+        "Invalid previous catalogue.",
+    )
     warnings = []
     for key, game in games.items():
         if old.get(key) != game:
@@ -159,7 +175,15 @@ def main():
     except Block as error:
         print(f"::error::{error}")
         return 1
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+    ):
         print("::error::Cannot read the pinned submission or GitHub response. Check the revision and retry.")
         return 1
     for warning in warnings:
