@@ -1,11 +1,11 @@
 {
   "changelog": "",
-  "commit": "6dfc7e8ae1536897dc91c5cd834bd18c91d8464c",
+  "commit": "e79406816e35fe9e17309ca2cb66a71291fa828d",
   "cover": {
     "path": "cover.png",
     "sha256": "5a7f971b91acb9ab48d396ebf7d5ab685e13ef6247ba22dbd66a12541db8cb4e"
   },
-  "description": "First-time contributor test using the MIT-licensed Apex Sprint GP by ThePickle31. Please do not publish this test listing.",
+  "description": "First-time contributor test using the MIT-licensed Apex Sprint GP by ThePickle31. Race three laps on each circuit. Please do not publish this test listing.",
   "genre": "Racing",
   "id": "1500853195",
   "repository": "dillonlille/discover-qa-apex",
