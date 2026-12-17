@@ -25,5 +25,29 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Authorize catalogue maintenance
+        if: github.event.pull_request.head.repo.id == github.event.repository.id
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/collaborators/$AUTHOR/permission" |
+            jq -e --arg id "$AUTHOR_ID" '(.user.id | tostring) == $id and (.role_name == "admin" or .role_name == "maintain")'
+      - name: Test maintenance without changing any listings
+        if: github.event.pull_request.head.repo.id == github.event.repository.id
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "refs/pull/$NUMBER/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$REVISION"
+          git diff --exit-code --no-renames --name-only "HEAD...$REVISION" -- . \
+            ':(exclude)validation/**' ':(exclude)tests/**' ':(exclude)README.md' ':(exclude).github/workflows/verify.yml'
+          git switch --detach "$REVISION"
+          python3 -m unittest
       - name: Check the listing, creator, pinned files and cartridge
+        if: github.event.pull_request.head.repo.id != github.event.repository.id
         run: python3 -m validation.catalogue verify
