@@ -29,13 +29,17 @@ jobs:
       - name: Test trusted validator
         run: python3 -m unittest
       - name: Verify every pending merge and generate the catalogue
-        run: python3 -m validation.catalogue publish
+        run: |
+          git show refs/remotes/origin/published:catalogue.json > catalogue.json
+          python3 -m validation.catalogue publish
       - name: Publish only over the verified main commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git diff --quiet -- catalogue.json && exit 0
+          previous=$(git rev-parse refs/remotes/origin/published)
+          blob=$(git hash-object -w catalogue.json)
+          [[ "$blob" == "$(git rev-parse "$previous:catalogue.json")" ]] && exit 0
           base=$(git rev-parse HEAD)
           latest=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
           if [[ "$latest" != "$base" ]]; then
@@ -44,5 +48,6 @@ jobs:
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'Publish verified Discover catalogue' -- catalogue.json
-          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin HEAD:refs/heads/main
+          tree=$(printf '100644 blob %s\tcatalogue.json\n' "$blob" | git mktree)
+          commit=$(git commit-tree "$tree" -p "$previous" -m 'Publish verified Discover catalogue')
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "$commit:refs/heads/published"
