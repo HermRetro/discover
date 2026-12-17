@@ -1,0 +1,172 @@
+"""Only trusted main is checked out. A pull request contributes a single data blob."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from .github import download
+from .listing import MAX_JSON, Block, listing, require
+from .verify import verify
+
+REPO = "HermRetro/discover"
+GAME = re.compile(r"games/([1-9][0-9]{0,19})\.json")
+SHA = re.compile("[0-9a-f]{40}")
+CATALOGUE = Path("catalogue.json")
+MAX_CATALOGUE = 8 << 20
+
+
+def git(*args):
+    return subprocess.check_output(
+        ["git", *args],
+        timeout=60,
+        stderr=subprocess.DEVNULL,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
+    )
+
+
+def candidate(base, head):
+    require(SHA.fullmatch(base) and SHA.fullmatch(head), "Invalid revision.")
+    ancestor = git("merge-base", base, head).decode().strip()
+    changes = git("diff-tree", "--no-renames", "--name-only", "-r", "-z", ancestor, head)
+    match = re.fullmatch(GAME.pattern + "\0", changes.decode("utf-8", "replace"))
+    require(match, "Only one games/<repository ID>.json may be added or updated.")
+    path = match[0][:-1]
+    require(
+        git("ls-tree", base, "--", path) == git("ls-tree", ancestor, "--", path),
+        "This listing changed on main. Update your branch.",
+    )
+    require(
+        git("ls-tree", head, "--", path).startswith(b"100644 blob "), "Listing must be a plain JSON file."
+    )
+    name = head + ":" + path
+    require(int(git("cat-file", "-s", name)) <= MAX_JSON, "Listing exceeds 64 KiB.")
+    return listing(git("cat-file", "blob", name), match[1])
+
+
+def creator(pr):
+    author = pr["user"]
+    fork = pr["head"]["repo"]
+    require(
+        pr["base"]["ref"] == "main"
+        and pr["base"]["repo"]["full_name"] == REPO
+        and fork
+        and fork["fork"] is True
+        and fork["owner"]["id"] == author["id"]
+        and author["type"] == "User",
+        "Submit to main from your own fork.",
+    )
+    return author
+
+
+def read_games():
+    games = {}
+    for path in Path("games").iterdir():
+        if path.name == ".gitkeep":
+            continue
+        match = GAME.fullmatch(path.as_posix())
+        require(
+            match and not path.is_symlink() and path.is_file() and path.stat().st_size <= MAX_JSON,
+            "Invalid games directory.",
+        )
+        games[match[1]] = listing(path.read_bytes(), match[1])
+    return games
+
+
+def render(games):
+    entries = [games[key] for key in sorted(games, key=int)]
+    require(len({g["repository"].lower() for g in entries}) == len(entries), "Duplicate game repository.")
+    body = {"format": 1, "games": entries}
+    data = (json.dumps(body, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+    require(len(data) <= MAX_CATALOGUE, "Catalogue exceeds the delivery limit.")
+    return data
+
+
+def check_pr(pr):
+    author = creator(pr)
+    base, head = pr["base"]["sha"], pr["head"]["sha"]
+    require(type(pr["number"]) is int and pr["changed_files"] == 1, "Expected a single changed file.")
+    require(git("rev-parse", "HEAD").decode().strip() == base, "Unexpected validator revision.")
+    git("fetch", "--no-tags", "--filter=blob:limit=65537", "origin", f"refs/pull/{pr['number']}/head")
+    require(
+        git("rev-parse", "FETCH_HEAD").decode().strip() == head, "Submission changed during verification."
+    )
+    game = candidate(base, head)
+    games = read_games()
+    old = games.get(game["id"])
+    games[game["id"]] = game
+    render(games)
+    return verify(game, old, author)
+
+
+def merged_creator(game):
+    # Each listing must come from a single-file squash merge into main.
+    path = f"games/{game['id']}.json"
+    commit = git("log", "-1", "--format=%H", "--", path).decode().strip()
+    require(SHA.fullmatch(commit), "Missing listing history.")
+    endpoint = f"https://api.github.com/repos/{REPO}/"
+    pulls = json.loads(download(endpoint + f"commits/{commit}/pulls", 2 << 20))
+    merged = [pr for pr in pulls if pr["merged_at"] and pr["merge_commit_sha"] == commit]
+    require(len(merged) == 1, "Expected one merged submission for the listing.")
+    pr = json.loads(download(endpoint + f"pulls/{int(merged[0]['number'])}", 1 << 20))
+    require(
+        pr["merged"] and pr["merge_commit_sha"] == commit and pr["changed_files"] == 1,
+        "Missing single-listing merge provenance.",
+    )
+    changed = json.loads(download(endpoint + f"pulls/{pr['number']}/files?per_page=2", 1 << 20))
+    require(
+        len(changed) == 1
+        and changed[0]["filename"] == path
+        and changed[0]["status"] in ("added", "modified")
+        and changed[0]["sha"] == git("rev-parse", "HEAD:" + path).decode().strip(),
+        "Merged listing differs from the reviewed file.",
+    )
+    # The fork can disappear after merge. GitHub retains the PR author and base.
+    require(
+        pr["base"]["ref"] == "main" and pr["base"]["repo"]["full_name"] == REPO, "Unexpected merge target."
+    )
+    return pr["user"]
+
+
+def publish():
+    games = read_games()
+    output = render(games)
+    previous = CATALOGUE.read_bytes()
+    if output == previous:
+        print("Catalogue already current.")
+        return []
+    old = {game["id"]: game for game in json.loads(previous)["games"]}
+    warnings = []
+    for key, game in games.items():
+        if old.get(key) != game:
+            warnings.extend(verify(game, old.get(key), merged_creator(game)))
+    CATALOGUE.write_bytes(output)
+    return warnings
+
+
+def main():
+    try:
+        if sys.argv[1:] == ["verify"]:
+            warnings = check_pr(
+                json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())["pull_request"]
+            )
+        elif sys.argv[1:] == ["publish"]:
+            warnings = publish()
+        else:
+            raise SystemExit("Use verify or publish.")
+    except Block as error:
+        print(f"::error::{error}")
+        return 1
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        print("::error::Cannot read the pinned submission or GitHub response. Check the revision and retry.")
+        return 1
+    for warning in warnings:
+        print(f"::warning::{warning}")
+    print("Passed with review warnings." if warnings else "Passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

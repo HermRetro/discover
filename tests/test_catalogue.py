@@ -1,0 +1,145 @@
+import contextlib
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from validation import catalogue
+from validation.listing import Block
+
+from .fixtures import AUTHOR, Game, blob, encoded
+
+PATH = "games/123.json"
+
+
+def git(*args, data=b""):
+    return subprocess.check_output(["git", *args], input=data).decode().strip()
+
+
+def tree(parent, files):
+    # Build anonymous Git objects in a disposable fixture. Never switch the source checkout.
+    git("read-tree", parent if parent else "--empty")
+    for path, value in files.items():
+        if value is None:
+            git("update-index", "--force-remove", path)
+            continue
+        mode, data = value
+        blob = git("hash-object", "-w", "--stdin", data=data)
+        git("update-index", "--add", "--cacheinfo", mode, blob, path)
+    lines = ["tree " + git("write-tree")]
+    if parent:
+        lines.append("parent " + parent)
+    person = "Tester <tester@example.invalid> 1700000000 +0000"
+    lines += ["author " + person, "committer " + person, "", "fixture", ""]
+    return git("hash-object", "-w", "-t", "commit", "--stdin", data="\n".join(lines).encode())
+
+
+class PullRequest(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir=Path.cwd()))
+        self.enterContext(contextlib.chdir(tmp))
+        git("init", "--quiet", "--initial-branch=main")
+        self.game = Game()
+        self.base = tree(None, {"games/.gitkeep": ("100644", b"")})
+        git("update-ref", "refs/heads/main", self.base)
+        self.good = ("100644", encoded(self.game.entry))
+        self.head = tree(self.base, {PATH: self.good})
+        git("update-ref", "refs/pull/17/head", self.head)
+        git("remote", "add", "origin", ".")
+        Path("games").mkdir()
+        self.pr = {
+            "number": 17,
+            "user": AUTHOR,
+            "changed_files": 1,
+            "head": {"sha": self.head, "repo": {"owner": AUTHOR, "fork": True}},
+            "base": {"sha": self.base, "ref": "main", "repo": {"full_name": catalogue.REPO}},
+        }
+        self.enterContext(patch("validation.github.download", self.game.fetch))
+
+    def test_single_file_from_fork_with_idle_game(self):
+        result = catalogue.check_pr(self.pr)
+        self.assertIn("Review startup", result[0])
+        self.assertFalse(Path(PATH).exists())
+        self.assertEqual(git("rev-parse", "HEAD"), self.base)
+
+    def test_bad_event(self):
+        for change in (
+            {"changed_files": 2},
+            {"user": dict(AUTHOR, id=5)},
+            {"head": dict(self.pr["head"], sha=self.base)},
+        ):
+            with self.assertRaises(Block):
+                catalogue.check_pr(self.pr | change)
+
+    def test_reject_other_changes(self):
+        for files in (
+            {PATH: self.good, ".github/workflows/verify.yml": self.good},
+            {"catalogue.json": self.good},
+            {"games/123.json\n": self.good},
+            {PATH: ("100755", self.good[1])},
+            {PATH: ("120000", b"../catalogue.json")},
+            {PATH: ("100644", b" " * 65537)},
+            {"games/456.json": self.good},
+        ):
+            with self.assertRaises(Block):
+                catalogue.candidate(self.base, tree(self.base, files))
+        with self.assertRaises(Block):
+            catalogue.candidate(self.head, tree(self.head, {PATH: None}))
+
+    def test_race_same_game(self):
+        new = tree(self.base, {PATH: ("100644", b"other")})
+        with self.assertRaisesRegex(Block, "changed on main"):
+            catalogue.candidate(new, self.head)
+        unrelated = tree(self.base, {"catalogue.json": self.good})
+        self.assertEqual(catalogue.candidate(unrelated, self.head), self.game.entry)
+
+    def test_publish_merged_listing_then_noop(self):
+        git("update-ref", "refs/heads/main", self.head)
+        Path(PATH).write_bytes(self.good[1])
+        catalogue.CATALOGUE.write_bytes(catalogue.render({}))
+        merged = self.pr | {"merged": True, "merged_at": "now", "merge_commit_sha": self.head}
+        files = [{"filename": PATH, "status": "added", "sha": blob(self.good[1])}]
+        with patch(
+            "validation.catalogue.download", side_effect=[encoded([merged]), encoded(merged), encoded(files)]
+        ):
+            self.assertTrue(catalogue.publish())
+            self.assertEqual(catalogue.publish(), [])
+        self.assertEqual(
+            json.loads(catalogue.CATALOGUE.read_bytes()), {"format": 1, "games": [self.game.entry]}
+        )
+
+    def test_pending_merges_publish_together_or_neither(self):
+        first = self.game.entry
+        second = dict(first, id="9", repository="pixelbrook/another")
+        Path(PATH).write_bytes(self.good[1])
+        Path("games/9.json").write_bytes(encoded(second))
+        original = catalogue.render({})
+        catalogue.CATALOGUE.write_bytes(original)
+        with (
+            patch("validation.catalogue.merged_creator", return_value=AUTHOR),
+            patch("validation.catalogue.verify", side_effect=[[], Block("bad"), [], []]),
+        ):
+            with self.assertRaises(Block):
+                catalogue.publish()
+            self.assertEqual(catalogue.CATALOGUE.read_bytes(), original)
+            self.assertEqual(catalogue.publish(), [])
+        self.assertEqual(json.loads(catalogue.CATALOGUE.read_bytes())["games"], [second, first])
+
+    def test_refuses_unreviewed_merge_blob(self):
+        git("update-ref", "refs/heads/main", self.head)
+        Path(PATH).write_bytes(self.good[1])
+        original = catalogue.render({})
+        catalogue.CATALOGUE.write_bytes(original)
+        merged = self.pr | {"merged": True, "merged_at": "now", "merge_commit_sha": self.head}
+        files = [{"filename": PATH, "status": "added", "sha": "d" * 40}]
+        with (
+            patch(
+                "validation.catalogue.download",
+                side_effect=[encoded([merged]), encoded(merged), encoded(files)],
+            ),
+            self.assertRaisesRegex(Block, "reviewed file"),
+        ):
+            catalogue.publish()
+        self.assertEqual(catalogue.CATALOGUE.read_bytes(), original)
