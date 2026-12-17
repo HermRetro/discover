@@ -120,8 +120,10 @@ def rgb_rows(data):
         else:
             require(line[channels - 1 :: channels].count(255) == 160, "Export an opaque PNG.")
             if colour == 6:
-                del line[3::4]
-                yield line
+                # unfilter needs this complete row to reconstruct the next one.
+                rgb = line.copy()
+                del rgb[3::4]
+                yield rgb
             else:
                 yield b"".join(bytes([value]) * 3 for value in line[::2])
 

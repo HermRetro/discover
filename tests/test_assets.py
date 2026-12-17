@@ -109,6 +109,22 @@ class Assets(unittest.TestCase):
             with self.assertRaises(Block):
                 image(data, False)
 
+    def test_rgba_filter_uses_the_previous_row_with_alpha(self):
+        # Up, Average and Paeth refer back to the complete decoded row.
+        header = struct.pack(">IIBBBBB", 160, 144, 8, 6, 0, 0, 0)
+        row = bytes.fromhex("000000ff 0000ffff 00ff00ff ff0000ff") * 40
+        prefix = png()[:8] + chunk(b"IHDR", header)
+
+        def encoded(raw):
+            return prefix + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+        expected = image(encoded((b"\0" + row) * 144), True)
+        self.assertEqual(expected[1], 4)
+        for mode in (2, 4):
+            with self.subTest(mode=mode):
+                raw = b"\0" + row + (bytes([mode]) + bytes(len(row))) * 143
+                self.assertEqual(image(encoded(raw), True), expected)
+
     def test_png(self):
         self.assertEqual(image(png(32), True)[1], 32)
         self.assertEqual(image(png(39), False)[1], 39)
