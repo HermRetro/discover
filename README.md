@@ -6,7 +6,16 @@ Discover lists Game Boy and Game Boy Color games published with HermRetro. Creat
 
 1. Publish a built game from HermRetro to a public repository owned by your personal GitHub account. Choose a cover and one to three screenshots. Confirm that you have permission to distribute the game and its artwork.
 2. Submit through HermRetro or open a pull request from your own fork to `HermRetro/discover:main`. Add or edit **only** `games/<id>.json`. Use the game's decimal GitHub repository ID as a string. Keep this ID through repository renames.
-3. Read **Verify submission** in the pull request. Fix any errors and push the updated listing to the same branch. A moderator checks the pinned version before approving a squash merge.
+3. Read **Verify submission** in the pull request. GitHub may hold a first contribution for a maintainer to approve the check. Fix any errors and push the updated listing to the same branch. A moderator checks the pinned version before approving a squash merge.
+
+### Submission rules
+
+- Share only games, music, artwork and source you own or have permission to distribute. Keep required credits and licences.
+- Keep the game and its repository safe. Exclude malicious code, credentials, personal data and abusive or illegal content.
+- Describe the submitted build accurately. Use screenshots from that build and disclose known problems and significant changes.
+- Use **Report** on the game to flag unsafe, misleading or infringing content or request removal. If reporting is unavailable, [open an issue](https://github.com/HermRetro/discover/issues/new) with the game ID and a brief reason. Issues are public. Leave out private information. Moderators may hide a listing during review or take it down.
+
+### Listing format
 
 Use the [listing schema](schemas/game.json). A listing looks like this, with illustrative hashes.
 
@@ -34,13 +43,13 @@ Use `build/game.gb` for monochrome games or `build/game.gbc` for colour games. I
 
 ## What the check means
 
-**Errors block submission.** The validator checks the PR author, fork, public repository identity, pinned commit and Git tree. It rejects links, submodules, conflicting names, suspicious paths, common credential patterns and oversized data. The game repository is limited to 5,000 files, 20 MiB per file and 50 MiB total. It reads only the card and listed assets as file contents. Leave any optional source in the game repository. Validation never builds projects or runs their scripts.
+**Errors block submission.** The validator checks the PR author, fork, public repository identity, pinned commit and Git tree. It rejects links, submodules, conflicting names, suspicious paths, common credential patterns and oversized data. The game repository is limited to 5,000 files, 20 MiB per file and 50 MiB total. Including folders, the tree may contain up to 10,000 entries. Paths may contain up to 64 components and 1,024 UTF-8 bytes, with at most 255 bytes per component. It reads only the card and listed assets as file contents. Leave any optional source in the game repository. Validation never builds projects or runs their scripts.
 
-The check compares Git blobs and SHA-256, validates PNG chunks, CRCs, bounded decompression and pixels, and checks cartridge size, logo, header and global checksums, extension, mapper, ROM banks and save RAM. Supported cartridges use ROM only, MBC3 or MBC5, up to 8 MiB. Two failed or timed-out emulator runs block publication.
+The check compares Git blobs and SHA-256, validates PNG chunks, CRCs, bounded decompression and pixels, and checks cartridge size, logo, header and global checksums, extension, mapper, ROM banks and save RAM. Supported cartridges use ROM only, MBC3 or MBC5, up to 8 MiB. The validator rejects an empty program, an immediate startup loop or an invalid startup instruction when it can identify one before the game initializes. Two failed or timed-out emulator runs also block publication.
 
-**Warnings need human review.** Single-colour or duplicate screenshots, extended RAM on some mappers, a successful retry and inconclusive video are warnings. A static opening can be intentional. The emulator samples about ten seconds with generic button input. It cannot certify gameplay, ownership of intellectual property, save behaviour or physical hardware compatibility.
+**Warnings need human review.** Single-colour or duplicate screenshots, extended RAM on some mappers, a successful retry and inconclusive video are warnings. A static opening can be intentional. A blank or unchanging screen alone never blocks a submission. The emulator samples about ten seconds with generic button input. It cannot certify gameplay, ownership of intellectual property, save behaviour or physical hardware compatibility.
 
-Asset reads are anonymous, size limited and pinned to a commit, with redirects disabled. An unchanged path and SHA-256 can reuse an accepted check only if the pinned Git blob still matches. A new commit also triggers a check of the earlier game card. GitHub availability or rate-limit failures require a retry.
+Asset reads are anonymous, size limited and pinned to a commit, with redirects disabled. An unchanged path and SHA-256 can reuse an accepted check only if the pinned Git blob still matches. A new commit also triggers a check of the earlier game card. A connection failure or temporary gateway error gets one automatic retry unless GitHub requests a delay. Rerun the check after an outage or rate limit clears.
 
 ## Run locally
 
@@ -50,7 +59,7 @@ Use Python 3.11+, Node.js 24+ and Git on Linux or macOS. No package install is n
 python3 -m unittest -v
 ```
 
-Tests use disposable local Git objects, a generated ROM and PNGs, and mocked public GitHub responses. With a sibling `hermretro-site` checkout, the suite also tests Apex Sprint GP, Starling Patrol and Clover Cup with their real cartridges and artwork. That test skips when the checkout is absent. No test pushes to GitHub.
+Tests use disposable local Git objects, a generated ROM and PNGs, and mocked public GitHub responses. With a sibling `hermretro-site` checkout, the suite also tests Apex Sprint GP, Starling Patrol and Clover Cup with their real cartridges and artwork. That test skips when the checkout is absent. No test pushes to GitHub. With those assets present, run `python3 -m tests.benchmark` to time new submissions, metadata edits, screenshot replacements and ROM updates using simulated GitHub responses.
 
 The emulator runs in a fresh process with an empty environment, Node permissions, a 64 MiB old-space limit, CPU and wall-clock deadlines, and a 2 GiB Linux address-space limit. The only game input to that process is the ROM on stdin. The WebAssembly core and loader in [validation/vendor](validation/vendor) are copied unchanged from `HermRetro/hermretro-site` at `77e1ff549d421824bd67defef898bcb936789006` under [Binjgb](validation/vendor/binjgb-LICENSE.txt) and [GB Studio](validation/vendor/gb-studio-LICENSE.txt) licences. The validator uses HermRetro's cartridge and cover rules under the [MIT licence](LICENSE). Creators retain the rights to their games.
 

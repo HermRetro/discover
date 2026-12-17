@@ -47,11 +47,13 @@ def trial(rom):
 
 
 def smoke(rom):
+    warnings = []
     outcome = trial(rom)
     if outcome not in (b"pass", b"static", b"no-video"):
-        if trial(rom) not in (b"pass", b"static", b"no-video"):
+        outcome = trial(rom)
+        if outcome not in (b"pass", b"static", b"no-video"):
             raise Block("Two emulator runs failed or exceeded the time limit. Check the ROM and runner.")
-        return ["Emulator needed a retry. Review startup manually."]
+        warnings.append("Emulator needed a retry. Review startup manually.")
     if outcome != b"pass":
-        return ["No changing video observed. Review startup manually."]
-    return []
+        warnings.append("No changing picture observed. Review startup manually.")
+    return warnings

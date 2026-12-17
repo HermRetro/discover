@@ -1,5 +1,6 @@
 // Only the vendored emulator runs. Stdin holds the cartridge as bytes.
 const fs = require('node:fs')
+const MAX_ROM = 8 << 20
 const init = require('./vendor/binjgb.js')
 globalThis.emulator = { serialCallback() {} }
 console.log = console.warn = console.error = () => {}
@@ -8,7 +9,13 @@ async function boot() {
   const wasmBinary = fs.readFileSync(__dirname + '/vendor/binjgb.wasm')
   const core = await init({ wasmBinary })
   const chunks = []
-  for await (const chunk of process.stdin) chunks.push(chunk)
+  let size = 0
+  for await (const chunk of process.stdin) {
+    size += chunk.length
+    if (size > MAX_ROM) throw Error()
+    chunks.push(chunk)
+  }
+  if (size < 32768) throw Error()
   const rom = Buffer.concat(chunks)
   const ptr = core._malloc(rom.length)
   if (!ptr) throw Error()
@@ -16,11 +23,13 @@ async function boot() {
   const gb = core._emulator_new_simple(ptr, rom.length, 48000, 1024, 0)
   if (!gb) throw Error()
   const pad = core._joypad_new()
+  if (!pad) throw Error()
   core._emulator_set_default_joypad_callback(gb, pad)
   const video = core._get_frame_buffer_ptr(gb)
   const keys = ['start', 'A', 'right', 'up', 'B', 'left', 'down', 'select']
   let target = core._emulator_get_ticks_f64(gb)
-  let frames = 0, initial, changed = false
+  if (!video || core._get_frame_buffer_size() !== 160 * 144 * 4) throw Error()
+  let initial, changed = false, next = 59
   for (let step = 0; step < 600; step++) {
     if (step % 30 === 0) {
       const active = step >= 120 && step % 60 === 0 ? keys[(step - 120) / 60] : null
@@ -30,17 +39,20 @@ async function boot() {
     for (let count = 0; ; count++) {
       const event = core._emulator_run_until_f64(gb, target)
       if (count >= 32 || !(event & 7) || event & ~7) throw Error()
-      if (event & 1) {
-        frames++
-        if (step >= 120 && !changed) {
-          const view = Buffer.from(core.HEAPU8.buffer, video, 160 * 144 * 4)
+      if (event & 1 && step >= next && !changed) {
+        next = step + 90
+        const pixels = new Uint32Array(core.HEAPU8.buffer, video, 160 * 144)
+        // Blinking solid colours are not evidence of a working picture.
+        if (pixels.some(pixel => pixel !== pixels[0])) {
+          const view = Buffer.from(pixels.buffer, video, pixels.byteLength)
           if (!initial) initial = Buffer.from(view)
           else changed = !view.equals(initial)
         }
       }
       if (event & 4) break
     }
+    if (!(core._emulator_get_ticks_f64(gb) >= target)) throw Error()
   }
-  process.stdout.write(frames === 0 ? 'no-video' : changed ? 'pass' : 'static')
+  process.stdout.write(!initial ? 'no-video' : changed ? 'pass' : 'static')
 }
 boot().catch(() => { process.exitCode = 1 })

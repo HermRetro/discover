@@ -35,6 +35,14 @@ def chunks(data):
             require(b"IDAT" not in seen, "Unexpected chunk after image data.")
         if kind in ANCILLARY:
             require(length == ANCILLARY[kind], "Invalid PNG metadata.")
+            if kind in (b"gAMA", b"cHRM", b"sRGB"):
+                require(b"PLTE" not in seen, "Colour metadata must precede the palette.")
+            if kind == b"sRGB":
+                require(body[0] <= 3, "Invalid PNG rendering intent.")
+            elif kind == b"gAMA":
+                require(any(body), "Invalid PNG gamma.")
+            elif kind == b"pHYs":
+                require(body[-1] <= 1, "Invalid PNG units.")
         else:
             require(
                 kind in (b"IHDR", b"PLTE", b"tRNS", b"IDAT"), "Export a static PNG without embedded metadata."
@@ -66,7 +74,7 @@ def unfilter(raw, stride, step):
         last = line
 
 
-def pixels(data):
+def rgb_rows(data):
     palette = None
     compressed = bytearray()
     for kind, body in chunks(data):
@@ -97,24 +105,29 @@ def pixels(data):
     except zlib.error as error:
         raise Block("Invalid compressed PNG.") from error
     require(z.eof and not z.unused_data and len(raw) == expected, "Bad PNG data length.")
+    if colour == 0:
+        mask = (1 << depth) - 1
+        palette = [bytes([i * 255 // mask]) * 3 for i in range(mask + 1)]
     for line in unfilter(raw, stride, channels):
-        for x in range(160):
-            pixel = line[x * channels : (x + 1) * channels]
-            if colour in (0, 3):
+        if colour in (0, 3):
+            if depth < 8:
                 mask = (1 << depth) - 1
-                index = (line[x * depth // 8] >> (8 - depth - x * depth % 8)) & mask
-                if colour == 3:
-                    require(palette and index < len(palette), "Missing palette colour.")
-                    yield palette[index]
-                else:
-                    yield bytes([index * 255 // mask]) * 3
+                line = [(line[x * depth // 8] >> (8 - depth - x * depth % 8)) & mask for x in range(160)]
+            require(palette and max(line) < len(palette), "Missing palette colour.")
+            yield b"".join(map(palette.__getitem__, line))
+        elif colour == 2:
+            yield line
+        else:
+            require(line[channels - 1 :: channels].count(255) == 160, "Export an opaque PNG.")
+            if colour == 6:
+                del line[3::4]
+                yield line
             else:
-                require(colour == 2 or pixel[-1] == 255, "Export an opaque PNG.")
-                yield bytes(pixel[:3] if colour != 4 else pixel[:1] * 3)
+                yield b"".join(bytes([value]) * 3 for value in line[::2])
 
 
 def image(data, cover):
-    rgb = list(pixels(data))
-    count = len(set(rgb))
+    rgb = b"".join(rgb_rows(data))
+    count = len(set(struct.iter_unpack("3s", rgb)))
     require(not cover or 3 <= count <= 32, "Cover needs 3–32 colours.")
-    return hashlib.sha256(b"".join(rgb)).digest(), count
+    return hashlib.sha256(rgb).digest(), count
