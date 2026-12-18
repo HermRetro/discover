@@ -5,10 +5,22 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 from .github import Revision, verify_owner
-from .listing import MAX_JSON, parse, progression, require
+from .listing import MAX_JSON, Block, parse, progression, require
 from .png import MAX_IMAGE, image
 from .rom import MAX_ROM, cartridge
 from .smoke import smoke
+
+
+MAX_LICENSE = 64 * 1024
+
+
+def check_license(revision):
+    data = revision.read("LICENSE", MAX_LICENSE)
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise Block("LICENSE must be UTF-8 text.") from error
+    require(text.strip() and "\0" not in text, "LICENSE must contain text without NUL bytes.")
 
 
 def card(revision, game):
@@ -46,6 +58,7 @@ def read_assets(game, old, checks):
         prior = None if same else pool.submit(Revision, game["repository"], old["commit"])
         current = Revision(game["repository"], game["commit"])
         identity = pool.submit(card, current, game)
+        notice = pool.submit(check_license, current)
         earlier = prior.result() if prior else current
         prior_id = pool.submit(card, earlier, old) if prior else None
         pending = {}
@@ -58,6 +71,7 @@ def read_assets(game, old, checks):
                 continue
             pending[path] = pool.submit(current.read, path, limit)
         current_id = identity.result()
+        notice.result()
         if prior_id:
             require(current_id == prior_id.result(), "The HermRetro game ID changed.")
         checked = {}

@@ -74,6 +74,29 @@ class Verification(unittest.TestCase):
         self.smoke.reset_mock()
         return checks
 
+    def test_requires_a_valid_license_even_with_reusable_assets(self):
+        checks = self.accepted()
+        old = self.game.copy()
+        for data in (None, b"", b"\xef\xbb\xbf \t", b"bad\xff", b"A\0B", b"x" * 65537):
+            with self.subTest(data=str(data)[:20]):
+                if data is None:
+                    del self.g.files["LICENSE"]
+                else:
+                    self.g.files["LICENSE"] = data
+                self.g.pin("b" * 40)
+                with self.assertRaisesRegex(Block, "LICENSE"):
+                    verify(self.game, old, AUTHOR, checks=checks)
+        self.g.files["LICENSE"] = "©".encode().ljust(65536)
+        self.g.pin("b" * 40)
+        self.assertEqual(verify(self.game, old, AUTHOR, checks=checks), [])
+        self.smoke.assert_not_called()
+
+    def test_license_must_match_the_pinned_blob(self):
+        url = next(key for key in self.g.urls if key.endswith("/LICENSE"))
+        self.g.urls[url] = b"Changed"
+        with self.assertRaisesRegex(Block, "LICENSE differs"):
+            verify(self.game, None, AUTHOR)
+
     def test_warning_evidence_follows_only_unchanged_files(self):
         self.smoke.return_value = ["Limited motion"]
         self.g.files["discover/01.png"] = png(1)
@@ -132,7 +155,7 @@ class Verification(unittest.TestCase):
             verify(dict(self.game, description="Another"), self.game, AUTHOR, checks=self.accepted()), []
         )
         self.smoke.assert_not_called()
-        self.assertEqual(len(self.read.call_args_list), 4)
+        self.assertEqual(len(self.read.call_args_list), 5)
 
     def test_new_pin_only_decodes_changed_assets(self):
         checks = self.accepted()
@@ -219,8 +242,7 @@ class Verification(unittest.TestCase):
         self.read.side_effect = fetch
         self.assertEqual(verify(self.game, old, AUTHOR, checks=checks), [])
         raw = [call.args[0] for call in self.read.call_args_list if "raw.githubusercontent" in call.args[0]]
-        self.assertEqual(len(raw), 2)
-        self.assertTrue(all(url.endswith("/game.json") for url in raw))
+        self.assertCountEqual([url.split("/")[-1] for url in raw], ["game.json", "game.json", "LICENSE"])
         self.smoke.assert_not_called()
 
     def test_bad_pinned_revision_and_file(self):
