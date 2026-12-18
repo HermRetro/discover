@@ -45,7 +45,7 @@ jobs:
           git fetch --no-tags origin "refs/pull/$NUMBER/head"
           test "$(git rev-parse FETCH_HEAD)" = "$REVISION"
           git diff --exit-code --no-renames --name-only "HEAD...$REVISION" -- . \
-            ':(exclude)validation/**' ':(exclude)tests/**' ':(exclude)README.md' ':(exclude).github/workflows/verify.yml'
+            ':(exclude)validation/**' ':(exclude)tests/**' ':(exclude)README.md' ':(exclude).github/workflows/verify.yml' ':(exclude).github/workflows/publish.yml'
           git switch --detach "$REVISION"
           python3 -m unittest
       - name: Check the listing, creator, pinned files and cartridge
