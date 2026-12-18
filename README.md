@@ -8,6 +8,12 @@ Discover lists Game Boy and Game Boy Color games published with HermRetro. Creat
 2. Submit through HermRetro or open a pull request from your own fork to `HermRetro/discover:main`. Add or edit **only** `games/<id>.json`. Use the game's decimal GitHub repository ID as a string. Keep this ID through repository renames.
 3. Read **Verify submission** in the pull request. GitHub may hold a first contribution for a maintainer to approve the check. Fix any errors and push the updated listing to the same branch. A moderator checks the pinned version before approving a squash merge.
 
+### Hosting and removal
+
+Keep the submitted commit public on GitHub. Discover checks the ROM, cover and screenshots against their approved hashes and may cache verified files for up to 24 hours. Deleting the repository or making it private can break new downloads while cached copies remain available. The listing can stay visible until availability checks confirm the problem.
+
+To request removal, use **Report** on the game. Once a moderator unlists it, Discover stops serving the listing and its files, including cached copies. Unlisting leaves the public GitHub history and any copies players already downloaded intact.
+
 ### Submission rules
 
 - Share only games, music, artwork and source you own or have permission to distribute. Keep required credits and licences.
