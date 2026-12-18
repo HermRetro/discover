@@ -1,0 +1,24 @@
+{
+  "changelog": "",
+  "commit": "6e843aa1fb937928af329c0c7ebfad712245c5db",
+  "cover": {
+    "path": "cover.png",
+    "sha256": "5a7f971b91acb9ab48d396ebf7d5ab685e13ef6247ba22dbd66a12541db8cb4e"
+  },
+  "description": "Temporary moderation test using the MIT-licensed Apex Sprint GP by ThePickle31. This listing will be removed after verification.",
+  "genre": "Racing",
+  "id": "1469227279",
+  "repository": "ThePickle31/hermretro-publishing-test",
+  "rom": {
+    "path": "build/game.gbc",
+    "sha256": "f652a226e2f81a58265f883e3bafe521e0a7a1762d97fb77d41175666ff9f642"
+  },
+  "screenshots": [
+    {
+      "path": "discover/01.png",
+      "sha256": "b0668488602b3a161d7cee4f082f261a3cb9976ccea147fc2dbd908fe3972b1f"
+    }
+  ],
+  "title": "Discover launch test (temporary)",
+  "version": "0.0.1"
+}
