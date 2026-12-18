@@ -1,5 +1,6 @@
 """Only trusted main is checked out. A pull request contributes a single data blob."""
 
+import hashlib
 import json
 import os
 import re
@@ -15,7 +16,10 @@ REPO = "HermRetro/discover"
 GAME = re.compile(r"games/([1-9][0-9]{0,19})\.json")
 SHA = re.compile("[0-9a-f]{40}")
 CATALOGUE = Path("catalogue.json")
-MAX_CATALOGUE = 8 << 20
+EVIDENCE = Path("validation-results.json")
+MAX_CATALOGUE = 16 << 20
+MAX_EVIDENCE = 16 << 20
+MAX_GAMES = 20000
 
 
 def git(*args):
@@ -78,6 +82,7 @@ def read_games():
 
 
 def render(games, checks=None):
+    require(len(games) <= MAX_GAMES, "Too many listings.")
     entries = [games[key] for key in sorted(games, key=int)]
     require(len({g["repository"].lower() for g in entries}) == len(entries), "Duplicate game repository.")
     body = {"format": 1, "games": entries}
@@ -86,6 +91,29 @@ def render(games, checks=None):
     data = (json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
     require(len(data) <= MAX_CATALOGUE, "Catalogue exceeds the delivery limit.")
     return data
+
+
+def render_evidence(public, checks):
+    body = {"catalogue": hashlib.sha256(public).hexdigest(), "checksV1": checks}
+    result = (json.dumps(body, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    require(len(result) <= MAX_EVIDENCE, "Validation results exceed the delivery limit.")
+    return result
+
+
+def evidence(public, snapshot):
+    # Only the protected branch may supply reusable evidence. A legacy snapshot
+    # embeds it. Missing or mismatched evidence forces fresh validation.
+    if "checksV1" in snapshot:
+        return snapshot["checksV1"]
+    try:
+        raw = git("show", "refs/remotes/origin/published:validation-results.json")
+    except subprocess.CalledProcessError:
+        return {}
+    require(len(raw) <= MAX_EVIDENCE, "Oversized validation results.")
+    data = json.loads(raw)
+    if data.get("catalogue") != hashlib.sha256(public).hexdigest():
+        return {}
+    return data.get("checksV1", {})
 
 
 def check_pr(pr):
@@ -104,13 +132,14 @@ def check_pr(pr):
     # Never accept validation results from a fork. An unpublished predecessor
     # or a legacy catalogue without evidence requires a fresh check.
     try:
-        snapshot = json.loads(git("show", "refs/remotes/origin/published:catalogue.json"))
+        public = git("show", "refs/remotes/origin/published:catalogue.json")
+        snapshot = json.loads(public)
     except subprocess.CalledProcessError:
         snapshot = {}
-    saved = snapshot.get("checksV1", {})
+    saved = evidence(public, snapshot) if snapshot else {}
     checks = saved.get(game["id"], {}) if old and old in snapshot.get("games", []) else {}
     warnings = verify(game, old, author, checks=checks)
-    render(games, {**saved, game["id"]: checks})
+    render_evidence(render(games), {**saved, game["id"]: checks})
     return warnings
 
 
@@ -161,14 +190,34 @@ def publish():
         type(snapshot["format"]) is int and snapshot["format"] == 1 and len(old) == len(snapshot["games"]),
         "Invalid previous catalogue.",
     )
-    checks = {key: value for key, value in snapshot.get("checksV1", {}).items() if key in games}
+    saved = evidence(previous, snapshot)
+    checks = {key: value for key, value in saved.items() if key in old and key in games}
+    accepted = {}
+    failures = []
     warnings = []
-    for key, game in games.items():
-        if old.get(key) != game:
-            warnings.extend(
-                verify(game, old.get(key), merged_creator(game), checks=checks.setdefault(key, {}))
-            )
-    output = render(games, checks)
+    for key, game in sorted(games.items(), key=lambda item: int(item[0])):
+        prior = old.get(key)
+        if prior != game:
+            # Structural errors and invalid merge provenance stop the entire run.
+            # Isolate failures only after identifying the reviewed listing.
+            author = merged_creator(game)
+            results = dict(checks.get(key, {}))
+            try:
+                warnings.extend(verify(game, prior, author, checks=results))
+            except Block as error:
+                failures.append((key, error))
+                if prior:
+                    accepted[key] = prior
+                continue
+            checks[key] = results
+        accepted[key] = game
+    if failures:
+        for key, _ in failures:
+            warnings.append(f"Game {key} quarantined. Retry publication after verification recovers.")
+        if accepted == old:
+            raise failures[0][1]
+    output = render(accepted)
+    EVIDENCE.write_bytes(render_evidence(output, checks))
     if output != previous:
         CATALOGUE.write_bytes(output)
     else:

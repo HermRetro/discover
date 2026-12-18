@@ -157,7 +157,10 @@ class PullRequest(unittest.TestCase):
             self.assertTrue(catalogue.publish())
         snapshot = json.loads(catalogue.CATALOGUE.read_bytes())
         self.assertEqual(snapshot["games"], [self.game.entry])
-        self.assertIn("Review startup", snapshot["checksV1"]["123"]["build/game.gbc"][0])
+        self.assertIn(
+            "Review startup",
+            json.loads(catalogue.EVIDENCE.read_bytes())["checksV1"]["123"]["build/game.gbc"][0],
+        )
 
     def test_squash_provenance_and_deleted_fork(self):
         deleted = self.pr | {"head": dict(self.pr["head"], repo=None)}
@@ -177,7 +180,7 @@ class PullRequest(unittest.TestCase):
                 catalogue.merged_creator(self.game.entry)
             read.assert_not_called()
 
-    def test_pending_merges_publish_together_or_neither(self):
+    def test_quarantined_merge_does_not_block_an_independent_game(self):
         first = self.game.entry
         second = dict(first, id="9", repository="pixelbrook/another")
         Path(PATH).write_bytes(self.good[1])
@@ -186,13 +189,45 @@ class PullRequest(unittest.TestCase):
         catalogue.CATALOGUE.write_bytes(original)
         with (
             patch("validation.catalogue.merged_creator", return_value=AUTHOR),
-            patch("validation.catalogue.verify", side_effect=[[], Block("bad"), [], []]),
+            patch("validation.catalogue.verify", side_effect=[[], Block("bad"), []]),
         ):
-            with self.assertRaises(Block):
-                catalogue.publish()
-            self.assertEqual(catalogue.CATALOGUE.read_bytes(), original)
+            self.assertIn("123 quarantined", catalogue.publish()[0])
+            self.assertEqual(json.loads(catalogue.CATALOGUE.read_bytes())["games"], [second])
             self.assertEqual(catalogue.publish(), [])
         self.assertEqual(json.loads(catalogue.CATALOGUE.read_bytes())["games"], [second, first])
+
+    def test_bad_update_keeps_prior_version_and_matching_evidence(self):
+        first = self.game.entry
+        second = dict(first, id="9", repository="pixelbrook/another")
+        Path(PATH).write_bytes(encoded(dict(first, title="Updated")))
+        Path("games/9.json").write_bytes(encoded(second))
+        saved = {"123": {"cover.png": True}}
+        catalogue.CATALOGUE.write_bytes(catalogue.render({"123": first}, saved))
+        with (
+            patch("validation.catalogue.merged_creator", return_value=AUTHOR),
+            patch("validation.catalogue.verify", side_effect=[[], Block("bad")]),
+        ):
+            catalogue.publish()
+        public = catalogue.CATALOGUE.read_bytes()
+        self.assertEqual(json.loads(public), {"format": 1, "games": [second, first]})
+        raw = catalogue.EVIDENCE.read_bytes()
+        with patch("validation.catalogue.git", return_value=raw):
+            self.assertEqual(catalogue.evidence(public, {})["123"], saved["123"])
+            self.assertEqual(catalogue.evidence(public + b" ", {}), {})
+
+    def test_large_catalogue_and_version_contract(self):
+        game = self.game.entry
+        games = {
+            str(2000000000 + i): dict(
+                game, id=str(2000000000 + i), repository=f"Pilot/game-{i}", description="X" * 400
+            )
+            for i in range(10000)
+        }
+        public = catalogue.render(games)
+        self.assertGreater(len(public), 8 << 20)
+        self.assertEqual(len(json.loads(public)["games"]), 10000)
+        with self.assertRaises(Block):
+            catalogue.listing(encoded(dict(game, version="01.2.3")), game["id"])
 
     def test_refuses_unreviewed_merge_blob(self):
         git("update-ref", "refs/heads/main", self.head)

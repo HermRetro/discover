@@ -39,7 +39,9 @@ jobs:
           set -euo pipefail
           previous=$(git rev-parse refs/remotes/origin/published)
           blob=$(git hash-object -w catalogue.json)
-          [[ "$blob" == "$(git rev-parse "$previous:catalogue.json")" ]] && exit 0
+          evidence=$(git hash-object -w validation-results.json)
+          tree=$(printf '100644 blob %s\tcatalogue.json\n100644 blob %s\tvalidation-results.json\n' "$blob" "$evidence" | git mktree)
+          [[ "$tree" == "$(git rev-parse "$previous^{tree}")" ]] && exit 0
           base=$(git rev-parse HEAD)
           latest=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
           if [[ "$latest" != "$base" ]]; then
@@ -48,6 +50,5 @@ jobs:
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          tree=$(printf '100644 blob %s\tcatalogue.json\n' "$blob" | git mktree)
           commit=$(git commit-tree "$tree" -p "$previous" -m 'Publish verified Discover catalogue')
           git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "$commit:refs/heads/published"
