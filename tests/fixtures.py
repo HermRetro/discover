@@ -53,6 +53,7 @@ class Game:
         self.files = {
             "build/game.gbc": binary or rom(),
             "cover.png": cover or png(),
+            "LICENSE": b"Copyright PixelBrook\r\n",
             "discover/01.png": shot or png(7),
         }
 

@@ -10,9 +10,11 @@ Discover lists Game Boy and Game Boy Color games published with HermRetro. Creat
 
 ### Hosting and removal
 
-Keep the submitted commit public on GitHub. Discover checks the ROM, cover and screenshots against their approved hashes and may cache verified files for up to 24 hours. Deleting the repository or making it private can break new downloads while cached copies remain available. The listing can stay visible until availability checks confirm the problem.
+Keep the submitted commit public on GitHub. Discover currently fetches the ROM, cover, screenshots and license from that commit. It verifies each ROM and image against its approved hash. Discover caches the catalogue separately. Temporary hosting of game files is disabled.
 
-To request removal, use **Report** on the game. Once a moderator unlists it, Discover stops serving the listing and its files, including cached copies. Unlisting leaves the public GitHub history and any copies players already downloaded intact.
+Deleting the repository or making it private can break downloads immediately. A listing can stay visible until availability checks confirm the problem. Players may still have artwork or downloads on their devices.
+
+To request removal, use **Report** on the game. Once a moderator unlists it, Discover stops serving the listing and its files. Unlisting leaves the public GitHub history and any copies players already downloaded intact.
 
 ### Submission rules
 
@@ -45,11 +47,13 @@ Use the [listing schema](schemas/game.json). A listing looks like this, with ill
 
 Pin a full Git commit and SHA-256 of each file. Leave earlier commits accessible for identity checks. Keep the same 32-character lowercase hexadecimal HermRetro ID in `game.json`. Its title must be present and its `gameVersion`, `rom` and `romSha256` must match the listing. Formats 1 and 2 are supported. The public title can differ from the project title. Increase the numeric `x.y.z` version when the ROM changes. Listing and artwork changes may retain the version.
 
+Include a regular, non-executable `LICENSE` at the root of the game repository. It must contain nonempty UTF-8 text with no NUL bytes and be at most 64 KiB. The validator reads it from the submitted commit on every check, including listing edits.
+
 Use `build/game.gb` for monochrome games or `build/game.gbc` for colour games. Include an opaque 160×144 `cover.png` with 3–32 colours. Screenshots are opaque 160×144 PNGs in order from `discover/01.png` through `discover/03.png`. Export static non-interlaced images without embedded profiles or text. Each PNG is limited to 512 KiB and the listing and game card to 64 KiB each.
 
 ## What the check means
 
-**Errors block submission.** The validator checks the PR author, fork, public repository identity, pinned commit and Git tree. It rejects links, submodules, conflicting names, suspicious paths, common credential patterns and oversized data. The game repository is limited to 5,000 files, 20 MiB per file and 50 MiB total. Including folders, the tree may contain up to 10,000 entries. Paths may contain up to 64 components and 1,024 UTF-8 bytes, with at most 255 bytes per component. It reads only the card and listed assets as file contents. Leave any optional source in the game repository. Validation never builds projects or runs their scripts.
+**Errors block submission.** The validator checks the PR author, fork, public repository identity, pinned commit and Git tree. It rejects links, submodules, conflicting names, suspicious paths, common credential patterns and oversized data. The game repository is limited to 5,000 files, 20 MiB per file and 50 MiB total. Including folders, the tree may contain up to 10,000 entries. Paths may contain up to 64 components and 1,024 UTF-8 bytes, with at most 255 bytes per component. It reads only the game card, license and listed assets as file contents. Leave any optional source in the game repository. Validation never builds projects or runs their scripts.
 
 The check compares Git blobs and SHA-256, validates PNG chunks, CRCs, bounded decompression and pixels, and checks cartridge size, logo, header and global checksums, extension, mapper, ROM banks and save RAM. Supported cartridges use ROM only, MBC3 or MBC5, up to 8 MiB. The validator rejects an empty program, an immediate startup loop or an invalid startup instruction when it can identify one before the game initializes. An invalid CPU instruction confirmed by two independent emulator runs also blocks submission.
 
