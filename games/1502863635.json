@@ -1,0 +1,32 @@
+{
+  "changelog": "",
+  "commit": "61126cd9b22e90d9fcea2af59e59fc058fb72add",
+  "cover": {
+    "path": "cover.png",
+    "sha256": "96c7d1d53641dde115c33d5f37a0d5befcfb07821c45aa44d34d4a3c1fa2e681"
+  },
+  "description": "Race three rivals over two lengths of a pool. Alternate A and B in rhythm, nail the dive start and the wall turn, and touch first to take the top step of the podium.",
+  "genre": "Sports",
+  "id": "1502863635",
+  "repository": "ThePickle31/Olympic-Swim",
+  "rom": {
+    "path": "build/game.gbc",
+    "sha256": "5da617f210979f7ff752dba2a3280be91f8eda1797bd454d898a137a3ed57557"
+  },
+  "screenshots": [
+    {
+      "path": "discover/01.png",
+      "sha256": "0fa9c449f8ec0a8af3d731eef02de91d6f905fcb1c781d5b1c5c04fcfed60807"
+    },
+    {
+      "path": "discover/02.png",
+      "sha256": "d0471a82066d6c20aac7708d59f67c90da7fb81b757e199576fd2d8ea6ef2c16"
+    },
+    {
+      "path": "discover/03.png",
+      "sha256": "0b46071df68fb04f38e677e35ca4995dde8c0f42ffe7733f26eb5895f58d028e"
+    }
+  ],
+  "title": "Olympic Swim",
+  "version": "0.0.1"
+}
